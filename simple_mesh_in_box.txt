@@ -1,0 +1,26 @@
+box_sizes
+dx 100
+dy 100
+dz 100
+cell_nums
+x 34
+y 34
+z 34
+x_refinement_function power_law
+y_refinement_function tangent_hyperbolic
+z_refinement_function tangent_hyperbolic
+power_x 2.
+power_y 2.
+power_z 3.
+x_refinement symmetric
+y_refinement max
+z_refinement min
+block_name
+AlgoBuilder.2_SOLID
+bound_names
+x_max AlgoBuilder.3_FACE
+x_min AlgoBuilder.13_FACE
+y_max AlgoBuilder.2_FACE
+y_min AlgoBuilder.23_FACE
+z_max AlgoBuilder.4_FACE
+z_min AlgoBuilder.43_FACE
