@@ -28,7 +28,8 @@ enum SimpleMeshAxisRefinement : uint {
 
 enum SimpleMeshRefinementFunction : uint {
     SIMPLE_MESH_REFINEMENT_FUNCTION_POWER_LAW = 0,
-    SIMPLE_MESH_REFINEMENT_FUNCTION_TANGENT_HYPERBOLIC = 1
+    SIMPLE_MESH_REFINEMENT_FUNCTION_TANGENT_HYPERBOLIC = 1,
+    SIMPLE_MESH_REFINEMENT_FUNCTION_PROGRESSION = 2
 };
 
 // path = "<catalog_dir>/<project_name>", e.g. D:\...\simpe_gen_box\simple_mesh_in_box
@@ -65,6 +66,9 @@ struct SimpleMeshInBoxParams {
     double power_x = 1.0;
     double power_y = 1.0;
     double power_z = 1.0;
+    double first_cell_width_x = 0.0;
+    double first_cell_width_y = 0.0;
+    double first_cell_width_z = 0.0;
     SimpleMeshAxisRefinement x_refinement = SIMPLE_MESH_AXIS_REFINEMENT_NONE;
     SimpleMeshAxisRefinement y_refinement = SIMPLE_MESH_AXIS_REFINEMENT_NONE;
     SimpleMeshAxisRefinement z_refinement = SIMPLE_MESH_AXIS_REFINEMENT_NONE;
@@ -77,13 +81,13 @@ void assignSimpleMeshInBoxTypes(mesh& msh, const SimpleMeshInBoxParams& params,
     std::vector<std::pair<uint, std::string>>& face_names);
 
 double refinementCoordinate(double normalized_coord,
-    SimpleMeshRefinementFunction function, double parameter);
+    SimpleMeshRefinementFunction function, double length, uint segment_cell_count, const std::vector<double>& parameters);
 
-void computeAxisNodeCoords(double coord_min, double coord_max, uint cell_count,
+uint computeAxisNodeCoords(double coord_min, double coord_max, uint cell_count,
     SimpleMeshAxisRefinement refinement, SimpleMeshRefinementFunction function,
-    double parameter, std::vector<double>& coords);
+    const std::vector<double>& parameters, std::vector<double>& coords);
 
-void buildStructuredBoxMesh(mesh& msh, const SimpleMeshInBoxParams& params);
+void buildStructuredBoxMesh(mesh& msh, SimpleMeshInBoxParams& params);
 
 int createSimpleMeshInBox(const std::string& path);
 

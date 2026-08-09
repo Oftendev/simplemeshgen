@@ -1,5 +1,5 @@
-#include "../mesh.h"
-#include "../simple_mesh_in_box.h"
+#include "mesh.h"
+#include "simple_mesh_in_box.h"
 
 
 int main(int argc, const char** argv) {
