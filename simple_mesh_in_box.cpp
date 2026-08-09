@@ -13,7 +13,7 @@ namespace smbox {
 namespace {
 
 const char* SIMPLE_MESH_IN_BOX_CONFIG_EXT = ".txt";
-const char* SIMPLE_MESH_IN_BOX_PLT_EXT = ".plt";
+const char* SIMPLE_MESH_IN_BOX_PLT_EXT = ".dat"; // ASCII Tecplot mesh data 
 const char* SIMPLE_MESH_IN_BOX_BOUND_TYPES_SUFFIX = "_bound_types.txt";
 
 const char* SIMPLE_BOX_FACE_TYPE_KEYS[SIMPLE_BOX_FACE_TYPE_COUNT] = {
@@ -219,6 +219,18 @@ void readPowerValue(std::ifstream& in, uint& line_number, const std::string& fil
         failParse(file_path, line_number, std::string("expected '") + key_name + " <positive value>'");
 }
 
+void readCellWidth(std::ifstream& in, uint& line_number, const std::string& file_path, const char* key_name, double& value) {
+    std::istringstream iss;
+    std::string key;
+    if (!readLine(in, line_number, iss)) {
+        failParse(file_path, line_number, std::string("expected '") + key_name + "' after powers");
+    }
+
+    iss >> key >> value;
+    if (key != key_name || iss.fail() || value <= 0.0)
+        failParse(file_path, line_number, std::string("expected '") + key_name + " <positive value>'");
+}
+
 SimpleMeshAxisRefinement parseAxisRefinement(const std::string& file_path, uint line_number,
     const std::string& value)
 {
@@ -228,9 +240,12 @@ SimpleMeshAxisRefinement parseAxisRefinement(const std::string& file_path, uint 
         return SIMPLE_MESH_AXIS_REFINEMENT_MAX;
     if (value == "symmetric")
         return SIMPLE_MESH_AXIS_REFINEMENT_SYMMETRIC;
+    if (value == "none")
+        return SIMPLE_MESH_AXIS_REFINEMENT_NONE;
+    
 
     failParse(file_path, line_number,
-        "expected refinement mode 'min', 'max', or 'symmetric', got '" + value + "'");
+        "expected refinement mode 'min', 'max','symmetric' or 'none', got '" + value + "'");
 }
 
 void readAxisRefinement(std::ifstream& in, uint& line_number, const std::string& file_path,
@@ -274,9 +289,10 @@ SimpleMeshRefinementFunction parseRefinementFunction(const std::string& file_pat
         return SIMPLE_MESH_REFINEMENT_FUNCTION_POWER_LAW;
     if (value == "tangent_hyperbolic")
         return SIMPLE_MESH_REFINEMENT_FUNCTION_TANGENT_HYPERBOLIC;
-
+    if (value == "progression")
+        return SIMPLE_MESH_REFINEMENT_FUNCTION_PROGRESSION;
     failParse(file_path, line_number,
-        "expected refinement function 'power_law' or 'tangent_hyperbolic', got '" + value + "'");
+        "expected refinement function 'power_law', 'tangent_hyperbolic' or 'progression' got '" + value + "'");
 }
 
 void readRefinementFunction(std::istringstream& iss, uint line_number,
@@ -371,6 +387,15 @@ void readRefinementSettings(std::ifstream& in, uint& line_number,
 
     readPowerValue(in, line_number, file_path, "power_y", params.power_y);
     readPowerValue(in, line_number, file_path, "power_z", params.power_z);
+    if (params.x_refinement_function == SIMPLE_MESH_REFINEMENT_FUNCTION_PROGRESSION) {
+        readCellWidth(in, line_number, file_path, "first_cell_width_x", params.first_cell_width_x);
+    }
+    if (params.y_refinement_function == SIMPLE_MESH_REFINEMENT_FUNCTION_PROGRESSION) {
+        readCellWidth(in, line_number, file_path, "first_cell_width_y", params.first_cell_width_y);
+    }
+    if (params.z_refinement_function == SIMPLE_MESH_REFINEMENT_FUNCTION_PROGRESSION) {
+        readCellWidth(in, line_number, file_path, "first_cell_width_z", params.first_cell_width_z);
+    }
     readAxisRefinement(in, line_number, file_path, "x_refinement", params.x_refinement);
     readAxisRefinement(in, line_number, file_path, "y_refinement", params.y_refinement);
     readAxisRefinement(in, line_number, file_path, "z_refinement", params.z_refinement);
@@ -395,7 +420,7 @@ void writeSimpleMeshInBoxBoundTypes(const SimpleMeshInBoxProjectKey& project_key
 }
 
 void fillRefinedCoordsFromMin(double coord_min, double length, uint segment_cell_count,
-    SimpleMeshRefinementFunction function, double parameter,
+    SimpleMeshRefinementFunction function, const std::vector<double>& parameters,
     std::vector<double>& segment_coords)
 {
     segment_coords.resize(segment_cell_count + 1);
@@ -409,11 +434,11 @@ void fillRefinedCoordsFromMin(double coord_min, double length, uint segment_cell
 
     for (uint i = 1; i < segment_cell_count; ++i)
         segment_coords[i] = coord_min + length
-            * refinementCoordinate((double)i / n, function, parameter);
+            * refinementCoordinate((double)i / n, function, length, segment_cell_count, parameters);
 }
 
 void fillRefinedCoordsFromMax(double coord_min, double length, uint segment_cell_count,
-    SimpleMeshRefinementFunction function, double parameter,
+    SimpleMeshRefinementFunction function, const std::vector<double>& parameters,
     std::vector<double>& segment_coords)
 {
     segment_coords.resize(segment_cell_count + 1);
@@ -428,13 +453,46 @@ void fillRefinedCoordsFromMax(double coord_min, double length, uint segment_cell
 
     for (uint i = 1; i < segment_cell_count; ++i)
         segment_coords[i] = coord_max - length
-            * refinementCoordinate((double)(segment_cell_count - i) / n, function, parameter);
+            * refinementCoordinate((double)(segment_cell_count - i) / n, function, length, segment_cell_count, parameters);
+}
+
+void fillRefinedCoordsFromSym(double coord_min, double length, uint segment_cell_count,
+    SimpleMeshRefinementFunction function, const std::vector<double>& parameters,
+    std::vector<double>& segment_coords) 
+{
+    segment_coords.resize(segment_cell_count + 1);
+
+    const uint half_count = segment_cell_count / 2;
+    const uint other_half_count = segment_cell_count - half_count;
+    const double half_length = length * 0.5;
+    const double coord_max = coord_min + length;
+
+    segment_coords[0] = coord_min;
+    segment_coords[segment_cell_count] = coord_max;
+    segment_coords[half_count] = (coord_max + coord_min)/2.0;
+
+    if (segment_cell_count <= 1)
+        return;
+  
+    for (uint i = 1; i < half_count; ++i)
+        segment_coords[i] = coord_min + half_length
+            * refinementCoordinate((double)i / half_count, function, half_length, half_count, parameters);
+    
+    for (uint i = 1; i < other_half_count; ++i)
+        segment_coords[half_count + i] = coord_max - half_length
+            * refinementCoordinate((double)(other_half_count - i) / other_half_count, function, half_length, other_half_count, parameters);
 }
 
 const char* refinementFunctionName(SimpleMeshRefinementFunction function)
-{
-    return function == SIMPLE_MESH_REFINEMENT_FUNCTION_TANGENT_HYPERBOLIC
-        ? "tangent_hyperbolic" : "power_law";
+{   
+    switch(function) {
+        case SIMPLE_MESH_REFINEMENT_FUNCTION_TANGENT_HYPERBOLIC:
+            return "tangent_hyperbolic";
+        case SIMPLE_MESH_REFINEMENT_FUNCTION_PROGRESSION:
+            return "progression";
+        default:
+            return "power_law";
+    }
 }
 
 const char* axisRefinementName(SimpleMeshAxisRefinement refinement)
@@ -475,60 +533,113 @@ SimpleMeshInBoxProjectKey parseSimpleMeshInBoxProjectKey(const std::string& path
     return project_key;
 }
 
+uint computeProgressionCellCount(double length, double W, double p)
+{
+    if (p <= 1.0 || W <= 0.0 || W >= length) {
+        std::cout << "Error: invalid progression parameters in computeProgressionCellCount\n";
+        std::exit(141);
+    }
+    double ratio = length / W;
+    double log_ratio = std::log(ratio);
+    double log_p = std::log(p);
+    double float_cell_count = log_ratio / log_p;
+    return static_cast<uint>(std::ceil(float_cell_count)) + 1;
+}
+
+
+// Функция для проверки параметров фукнций распределения по осям
+void validateAxis(const char* axis_name, SimpleMeshRefinementFunction func, SimpleMeshAxisRefinement refinement, double param, double first_cell_width, double length) {
+    if (func == SIMPLE_MESH_REFINEMENT_FUNCTION_PROGRESSION) {
+        if (param <= 1.0) {
+                std::cout << "\nError: for " << axis_name << " progression, power must be > 1.0. Got " << param << "\n";
+                std::exit(141);
+        }
+        double checking_length = (refinement == SIMPLE_MESH_AXIS_REFINEMENT_SYMMETRIC) ? length*0.5 : length;
+        if (first_cell_width >= checking_length) {
+                std::cout << "\nError: for " << axis_name << " progression, first_cell_width must be less than "
+                          << (refinement == SIMPLE_MESH_AXIS_REFINEMENT_SYMMETRIC ? "half of " : "") << "the axis length.\n"
+                          << "  Got first_cell_width=" << first_cell_width << ", axis length=" << length;
+                if (refinement == SIMPLE_MESH_AXIS_REFINEMENT_SYMMETRIC) {
+                    std::cout << " (half length=" << checking_length << ")";
+                }
+                std::cout << "\n";
+                std::exit(141);     
+        }
+    }
+}
+
+void validateProgressionParams(const SimpleMeshInBoxParams& params) {
+    validateAxis("x", params.x_refinement_function, params.x_refinement, params.power_x, params.first_cell_width_x, params.dx);
+    validateAxis("y", params.y_refinement_function, params.y_refinement, params.power_y, params.first_cell_width_y, params.dy);
+    validateAxis("z", params.z_refinement_function, params.z_refinement, params.power_z, params.first_cell_width_z, params.dz);
+}
 } // namespace
 
+
+
 double refinementCoordinate(double normalized_coord,
-    SimpleMeshRefinementFunction function, double parameter)
+    SimpleMeshRefinementFunction function, double length, uint segment_cell_count, const std::vector<double>& parameters)
 {
+    const double parameter = parameters[0];
+    const double first_cell_width = parameters[1];
     if (function == SIMPLE_MESH_REFINEMENT_FUNCTION_TANGENT_HYPERBOLIC) {
         if (parameter < 1e-12)
             return normalized_coord;
         return 1.0 - std::tanh(parameter * (1.0 - normalized_coord))
             / std::tanh(parameter);
     }
+    if (function == SIMPLE_MESH_REFINEMENT_FUNCTION_PROGRESSION) {
+        return (first_cell_width/length) * std::pow(parameter, static_cast<double>(segment_cell_count)*normalized_coord - 1.0);
+    }
     return std::pow(normalized_coord, parameter);
 }
 
-void computeAxisNodeCoords(double coord_min, double coord_max, uint cell_count,
+uint computeAxisNodeCoords(double coord_min, double coord_max, uint cell_count,
     SimpleMeshAxisRefinement refinement, SimpleMeshRefinementFunction function,
-    double parameter, std::vector<double>& coords)
-{
+    const std::vector<double>& parameters, std::vector<double>& coords)
+{   
+    const double parameter = parameters[0];
+    const double first_cell_width = parameters[1];
     const double length = coord_max - coord_min;
-    coords.resize(cell_count + 1);
+
+    // Будем возвращать cell_count, который будет другим, если мы выбрали progression сгущение
+    uint correct_cell_count = cell_count;
+    // Если none - оставляем количество ячеек не зависимо от progression
+    if (function == SIMPLE_MESH_REFINEMENT_FUNCTION_PROGRESSION && refinement != SIMPLE_MESH_AXIS_REFINEMENT_NONE) {
+        if (refinement == SIMPLE_MESH_AXIS_REFINEMENT_SYMMETRIC) {
+            // Для sym progression нужно по другому посчтиать кол-во ячеек
+            correct_cell_count = 2 * computeProgressionCellCount(length * 0.5, first_cell_width, parameter);
+        } else {
+            correct_cell_count = computeProgressionCellCount(length, first_cell_width, parameter);
+        }       
+    }
+
+    if (correct_cell_count == 0) {
+        std::cout << "Error: invalid cell count in computeAxisNodeCoords\n";
+        std::exit(141);
+    }
+    coords.resize(correct_cell_count + 1);
     coords[0] = coord_min;
-    coords[cell_count] = coord_max;
+    coords[correct_cell_count] = coord_max;
 
-    if (refinement == SIMPLE_MESH_AXIS_REFINEMENT_NONE || cell_count == 0) {
-        for (uint i = 1; i < cell_count; ++i)
-            coords[i] = coord_min + length * (double)i / cell_count;
-        return;
+    switch (refinement) {
+        case SIMPLE_MESH_AXIS_REFINEMENT_NONE:
+            for (uint i = 1; i < correct_cell_count; ++i)
+                coords[i] = coord_min + length * (double)i / correct_cell_count;
+            break;
+        case SIMPLE_MESH_AXIS_REFINEMENT_MIN:
+            fillRefinedCoordsFromMin(coord_min, length, correct_cell_count, function, parameters, coords);
+            break;
+        case SIMPLE_MESH_AXIS_REFINEMENT_MAX:
+            fillRefinedCoordsFromMax(coord_min, length, correct_cell_count, function, parameters, coords);
+            break;
+        case SIMPLE_MESH_AXIS_REFINEMENT_SYMMETRIC:
+            fillRefinedCoordsFromSym(coord_min, length, correct_cell_count, function, parameters, coords);
+            break;
     }
-
-    if (refinement == SIMPLE_MESH_AXIS_REFINEMENT_MIN) {
-        fillRefinedCoordsFromMin(coord_min, length, cell_count, function, parameter, coords);
-        return;
-    }
-
-    if (refinement == SIMPLE_MESH_AXIS_REFINEMENT_MAX) {
-        fillRefinedCoordsFromMax(coord_min, length, cell_count, function, parameter, coords);
-        return;
-    }
-
-    // Symmetric: refine toward both ends, no edge correction at the center junction.
-    const uint half_count = cell_count / 2;
-    const uint other_half_count = cell_count - half_count;
-    const double half_length = length * 0.5;
-
-    if (half_count > 0) {
-        for (uint i = 1; i <= half_count; ++i)
-            coords[i] = coord_min + half_length
-                * refinementCoordinate((double)i / half_count, function, parameter);
-    }
-    for (uint i = 1; i < other_half_count; ++i)
-        coords[half_count + i] = coord_max - half_length
-            * refinementCoordinate((double)(other_half_count - i) / other_half_count,
-                function, parameter);
+    return correct_cell_count;
 }
+
 
 void readSimpleMeshInBoxParams(const SimpleMeshInBoxProjectKey& project_key, SimpleMeshInBoxParams& params)
 {
@@ -581,11 +692,11 @@ void readSimpleMeshInBoxParams(const SimpleMeshInBoxProjectKey& project_key, Sim
     }
 }
 
-void buildStructuredBoxMesh(mesh& msh, const SimpleMeshInBoxParams& params)
+void buildStructuredBoxMesh(mesh& msh, SimpleMeshInBoxParams& params)
 {
-    const uint nx = params.cell_num_x;
-    const uint ny = params.cell_num_y;
-    const uint nz = params.cell_num_z;
+    uint nx = params.cell_num_x;
+    uint ny = params.cell_num_y;
+    uint nz = params.cell_num_z;
 
     if (nx == 0 || ny == 0 || nz == 0) {
         std::cout << "\nError: cell_nums must be greater than zero.\n";
@@ -603,12 +714,20 @@ void buildStructuredBoxMesh(mesh& msh, const SimpleMeshInBoxParams& params)
     std::vector<double> y_coords;
     std::vector<double> z_coords;
 
-    computeAxisNodeCoords(x_min, x_max, nx, params.x_refinement,
-        params.x_refinement_function, params.power_x, x_coords);
-    computeAxisNodeCoords(y_min, y_max, ny, params.y_refinement,
-        params.y_refinement_function, params.power_y, y_coords);
-    computeAxisNodeCoords(z_min, z_max, nz, params.z_refinement,
-        params.z_refinement_function, params.power_z, z_coords);
+    std::vector<double> parameters_x{params.power_x, params.first_cell_width_x};
+    std::vector<double> parameters_y{params.power_y, params.first_cell_width_y};
+    std::vector<double> parameters_z{params.power_z, params.first_cell_width_z};
+
+    params.cell_num_x = computeAxisNodeCoords(x_min, x_max, nx, params.x_refinement,
+        params.x_refinement_function, parameters_x, x_coords);
+    params.cell_num_y = computeAxisNodeCoords(y_min, y_max, ny, params.y_refinement,
+        params.y_refinement_function, parameters_y, y_coords);
+    params.cell_num_z = computeAxisNodeCoords(z_min, z_max, nz, params.z_refinement,
+        params.z_refinement_function, parameters_z, z_coords);
+
+    nx = params.cell_num_x;
+    ny = params.cell_num_y;
+    nz = params.cell_num_z;
 
     const uint k_edge_count = (nx + 1) * (ny + 1) * nz;
     const uint j_edge_count = (nx + 1) * ny * (nz + 1);
@@ -787,9 +906,13 @@ int createSimpleMeshInBox(const std::string& path)
 
     SimpleMeshInBoxParams params;
     readSimpleMeshInBoxParams(project_key, params);
+    validateProgressionParams(params);
+
+    mesh msh;
+    buildStructuredBoxMesh(msh, params); // Перенёс в начало, т.к. количество клеток может поменяться при расчёте meshа
 
     std::cout << "createSimpleMeshInBox: " << path << "\n";
-    std::cout << "catalog: " << project_key.dir << " project: " << project_key.project_name << "\n";
+    std::cout << "catalog: " << project_key.dir << "\n" << " project: " << project_key.project_name << "\n";
     std::cout << "box sizes: dx=" << params.dx << " dy=" << params.dy << " dz=" << params.dz << "\n";
     std::cout << "origin vertex: x=" << params.origin_x << " y=" << params.origin_y
         << " z=" << params.origin_z << "\n";
@@ -805,12 +928,13 @@ int createSimpleMeshInBox(const std::string& path)
         << " z=" << refinementFunctionName(params.z_refinement_function) << "\n";
     std::cout << "refinement parameters: power_x=" << params.power_x
         << " power_y=" << params.power_y << " power_z=" << params.power_z << "\n";
+    std::cout << "                       first_cell_width_x=" << params.first_cell_width_x
+        << " first_cell_width_y=" << params.first_cell_width_y
+        << " first_cell_width_z=" << params.first_cell_width_z << "\n";
     std::cout << "  x_refinement=" << axisRefinementName(params.x_refinement)
         << " y_refinement=" << axisRefinementName(params.y_refinement)
         << " z_refinement=" << axisRefinementName(params.z_refinement) << "\n";
 
-    mesh msh;
-    buildStructuredBoxMesh(msh, params);
 
     uint unlinked_faces = 0;
     for (uint fi = 0; fi < msh.faces().size(); ++fi) {
